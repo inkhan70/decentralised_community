@@ -11,11 +11,12 @@ const TokenBucket = require('./rateLimit');
 const log = (...args) => console.log(...args);
 
 /** Who is online right now: unique members overall and per guild. */
-function computePresence(io, excludeSocketId) {
+async function computePresence(io, excludeSocketId) {
+  // fetchSockets() spans every server instance sharing the Redis adapter.
   const seen = new Map();
-  for (const s of io.sockets.sockets.values()) {
-    if (s.id === excludeSocketId || !s.user) continue;
-    seen.set(s.user.id, s.user.trade);
+  for (const s of await io.fetchSockets()) {
+    if (s.id === excludeSocketId || !s.data.user) continue;
+    seen.set(s.data.user.id, s.data.user.trade);
   }
   const byTrade = {};
   for (const trade of seen.values()) byTrade[trade] = (byTrade[trade] || 0) + 1;
@@ -34,15 +35,15 @@ function attachSocketHandlers(io) {
       const decoded = verifyJwt(token);
       const user = await storage.users.findById(decoded.id);
       if (!user) return next(new Error('Authentication failed'));
-      socket.user = { id: user.id, username: user.username, trade: user.trade };
+      socket.data.user = { id: user.id, username: user.username, trade: user.trade };
       return next();
     } catch (err) {
       return next(new Error('Authentication failed'));
     }
   });
 
-  io.on('connection', (socket) => {
-    const { user } = socket;
+  io.on('connection', async (socket) => {
+    const { user } = socket.data;
     log(`[socket] connected: ${user.username} (${user.trade})`);
 
     socket.join(`trade_${user.trade}`);
@@ -153,14 +154,14 @@ function attachSocketHandlers(io) {
         chatService.history(user, 'guild'),
         chatService.history(user, 'community')
       ]);
-      return { stats, ledger, polls, chat: { guild: guildChat, community: communityChat }, presence: computePresence(io) };
+      return { stats, ledger, polls, chat: { guild: guildChat, community: communityChat }, presence: await computePresence(io) };
     });
 
-    io.emit('presence_updated', computePresence(io));
+    io.emit('presence_updated', await computePresence(io));
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
       log(`[socket] disconnected: ${user.username}`);
-      io.emit('presence_updated', computePresence(io, socket.id));
+      io.emit('presence_updated', await computePresence(io, socket.id));
     });
   });
 

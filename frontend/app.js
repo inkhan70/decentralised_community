@@ -335,7 +335,7 @@
     // FIXED: Use the new BACKEND_URL for Socket.IO as well
     const socketUrl = window.BACKEND_URL || (window.COMMUNITY_CONFIG && window.COMMUNITY_CONFIG.REALTIME_URL) || undefined;
     
-    const socket = io(socketUrl, { auth: { token: state.token }, transports: ['websocket', 'polling'] });
+    const socket = io(socketUrl, { auth: { token: state.token }, transports: ['websocket'] });
     state.socket = socket;
 
     socket.on('connect', () => {
