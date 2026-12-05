@@ -16,6 +16,7 @@ const config = require('./src/config/env');
 const { createApp, buildCorsOptions } = require('./src/app');
 const storage = require('./src/storage');
 const attachSocketHandlers = require('./src/sockets');
+const { attachRedisAdapter } = require('./src/realtime/redisAdapter');
 
 /** Every non-internal IPv4 address on this machine — for printing LAN URLs. */
 function getLanAddresses() {
@@ -55,6 +56,7 @@ async function start() {
     cors: { ...buildCorsOptions(), methods: ['GET', 'POST'] }
   });
 
+  const redis = await attachRedisAdapter(io);
   const sockets = attachSocketHandlers(io);
 
   server.listen(config.PORT, config.HOST, () => {
@@ -76,6 +78,7 @@ async function start() {
     io.close();
     server.close(async () => {
       try {
+        if (redis) await redis.close();
         await storage.disconnect();
       } finally {
         // eslint-disable-next-line no-console

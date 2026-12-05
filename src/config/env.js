@@ -104,6 +104,8 @@ const config = {
   STORAGE_DRIVER: (process.env.STORAGE_DRIVER || (isProduction ? 'mongo' : 'local')).toLowerCase(),
   LOCAL_DB_PATH: process.env.LOCAL_DB_PATH || path.join(process.cwd(), 'data', 'community-db.json'),
   MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/community_hub',
+  // Shared Redis for Socket.IO across server instances. Unset = single instance.
+  REDIS_URL: process.env.REDIS_URL || process.env.KV_URL || '',
   BCRYPT_SALT_ROUNDS: intEnv('BCRYPT_SALT_ROUNDS', 12, { min: 4, max: 15 }),
   ALLOWED_ORIGINS: (process.env.ALLOWED_ORIGINS || '*')
     .split(',')
