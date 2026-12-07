@@ -6,6 +6,7 @@ const ledgerService = require('../services/ledgerService');
 const pollService = require('../services/pollService');
 const chatService = require('../services/chatService');
 const config = require('../config/env');
+const { CommunityIdentity } = require('../models/identity');
 
 const router = express.Router();
 
@@ -58,7 +59,31 @@ router.get(
   route('dashboard/me', async (req, res) => {
     const user = await currentUser(req);
     const totalNationBalance = await storage.ledger.aggregateTotal();
-    res.json({ member: { ...storage.users.toPublic(user.record), isAdmin: user.record.role === 'admin' }, nationBalance: totalNationBalance });
+    let member = { ...storage.users.toPublic(user.record), isAdmin: user.record.role === 'admin' };
+
+    // Google sign-in sessions carry an `identityId`. The authoritative role
+    // (member / admin / super_admin) and onboarding state live on the
+    // CommunityIdentity document, NOT on the legacy User record (whose role is
+    // always "member" for these accounts). Returning the legacy role made the
+    // client overwrite the admin's role with "member" right after login, so the
+    // Administrator console never appeared and admin calls looked broken.
+    if (req.user.identityId && storage.driverName === 'mongo') {
+      const identity = await CommunityIdentity.findById(req.user.identityId).lean();
+      if (identity) {
+        member = {
+          ...member,
+          identityId: String(identity._id),
+          email: identity.email,
+          photoURL: identity.photoURL,
+          role: identity.role,
+          categoryId: identity.categoryId,
+          onboardingComplete: identity.onboardingComplete,
+          isAdmin: ['admin', 'super_admin'].includes(identity.role)
+        };
+      }
+    }
+
+    res.json({ member, nationBalance: totalNationBalance });
   })
 );
 

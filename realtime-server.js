@@ -4,15 +4,25 @@ const config = require('./src/config/env');
 const storage = require('./src/storage');
 const attachSocketHandlers = require('./src/sockets');
 const { attachRedisAdapter } = require('./src/realtime/redisAdapter');
+const { originAllowed } = require('./src/utils/cors');
 
 async function startRealtime() {
   if (config.STORAGE_DRIVER !== 'mongo') throw new Error('Realtime service must use MongoDB Atlas (STORAGE_DRIVER=mongo).');
   await storage.connect();
   const server = http.createServer((req, res) => {
-    if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ status: 'ok', service: 'community-realtime' })); }
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ status: 'ok', service: 'community-realtime', db: storage.isReady() ? 'connected' : 'disconnected' }));
+    }
     res.writeHead(404); res.end('Not found');
   });
-  const io = new Server(server, { cors: { origin: config.ALLOWED_ORIGINS, methods: ['GET', 'POST'] }, transports: ['websocket', 'polling'] });
+  const io = new Server(server, {
+    cors: {
+      origin: (origin, callback) => callback(null, !origin || originAllowed(config.ALLOWED_ORIGINS, origin)),
+      methods: ['GET', 'POST']
+    },
+    transports: ['websocket', 'polling']
+  });
   const redis = await attachRedisAdapter(io);
   const sockets = attachSocketHandlers(io);
   server.listen(config.PORT || 3000, '0.0.0.0', () => console.log(`[realtime] listening on ${config.PORT || 3000}`));
