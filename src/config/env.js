@@ -10,6 +10,14 @@ const crypto = require('crypto');
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const isProduction = NODE_ENV === 'production';
 
+// Netlify / AWS Lambda / Vercel functions do not always set NODE_ENV=production,
+// and there is no writable persistent disk, so the local JSON driver can never
+// be correct there.
+const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.VERCEL);
+
+// Accept the common alternative name used by Atlas / Vercel integrations.
+const RAW_MONGO_URI = (process.env.MONGO_URI || process.env.MONGODB_URI || '').trim().replace(/^['"]|['"]$/g, '');
+
 const INSECURE_DEFAULT_SECRETS = [
   'community_secret_key_change_in_production',
   'super_secret_jwt_key_replace_this_with_random_string_32_chars',
@@ -40,13 +48,20 @@ function parseTrustProxy(raw) {
   return raw;
 }
 
+// Driver: explicit setting wins. Otherwise use MongoDB whenever we are in
+// production, on a serverless platform, or a Mongo URI has been supplied.
+const explicitDriver = (process.env.STORAGE_DRIVER || '').trim().toLowerCase();
+const STORAGE_DRIVER = explicitDriver || (isProduction || isServerless || RAW_MONGO_URI ? 'mongo' : 'local');
+
 function validate() {
   const missing = [];
 
   if (isProduction) {
     if (!process.env.JWT_SECRET) missing.push('JWT_SECRET');
-    const driver = (process.env.STORAGE_DRIVER || 'mongo').toLowerCase();
-    if (driver === 'mongo' && !process.env.MONGO_URI) {
+    // On serverless hosts a missing MONGO_URI is reported by the function as a
+    // JSON 503 (reason "uri_missing") with CORS headers, which the UI can show.
+    // Throwing here would instead crash the function with an opaque 502.
+    if (STORAGE_DRIVER === 'mongo' && !RAW_MONGO_URI && !isServerless) {
       missing.push('MONGO_URI (required when STORAGE_DRIVER=mongo)');
     }
   }
@@ -85,9 +100,15 @@ if (!jwtSecret) {
   console.warn('[config] JWT_SECRET not set: using a random one-off secret. Logins will not survive a restart.');
 }
 
+// The localhost fallback is only for a developer machine. In production or on a
+// serverless host it used to hide a missing MONGO_URI behind a slow
+// "server selection timed out" error that was reported as an Atlas allowlist problem.
+const MONGO_URI = RAW_MONGO_URI || (isProduction || isServerless ? '' : 'mongodb://127.0.0.1:27017/community_hub');
+
 const config = {
   NODE_ENV,
   isProduction,
+  isServerless,
   HOST: process.env.HOST || '0.0.0.0',
   PORT: intEnv('PORT', 3000, { min: 0, max: 65535 }),
   // Optional public-facing URL (e.g. behind a reverse proxy/CDN), shown at startup only.
@@ -101,9 +122,9 @@ const config = {
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   // "mongo": remote (Atlas) or local MongoDB instance, via MONGO_URI.
   // "local": zero-setup, file-based JSON storage: no database server needed.
-  STORAGE_DRIVER: (process.env.STORAGE_DRIVER || (isProduction ? 'mongo' : 'local')).toLowerCase(),
+  STORAGE_DRIVER,
   LOCAL_DB_PATH: process.env.LOCAL_DB_PATH || path.join(process.cwd(), 'data', 'community-db.json'),
-  MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/community_hub',
+  MONGO_URI,
   // Shared Redis for Socket.IO across server instances. Unset = single instance.
   REDIS_URL: process.env.REDIS_URL || process.env.KV_URL || '',
   BCRYPT_SALT_ROUNDS: intEnv('BCRYPT_SALT_ROUNDS', 12, { min: 4, max: 15 }),

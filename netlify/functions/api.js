@@ -27,6 +27,20 @@ function jsonResponse(event, statusCode, payload) {
   };
 }
 
+/**
+ * Netlify's `/api/*` rewrite (status 200) hands the function the ORIGINAL path
+ * (e.g. "/api/auth/google"), whereas a direct call arrives as
+ * "/.netlify/functions/api/auth/google". The old code only stripped the second
+ * form, so rewritten calls became "/api/api/auth/google" and returned 404.
+ * Normalise both forms (and "/health") to "/api/<rest>".
+ */
+function normalisePath(rawPath) {
+  const suffix = String(rawPath || '')
+    .replace(/^\/\.netlify\/functions\/api(?=\/|$)/, '')
+    .replace(/^\/api(?=\/|$)/, '');
+  return `/api${suffix}`;
+}
+
 async function ensureDatabase() {
   if (storage.driverName !== 'mongo') {
     const e = new Error('STORAGE_DRIVER must be "mongo" on Netlify (the local file driver cannot persist data in a serverless function).');
@@ -53,9 +67,7 @@ function describeFailure(err) {
 exports.handler = async (event, context) => {
   context.callbackWaitsForEmptyEventLoop = false;
 
-  const incomingPath = String(event.path || '');
-  const suffix = incomingPath.replace(/^\/.netlify\/functions\/api/, '');
-  const rewritten = { ...event, path: `/api${suffix}` };
+  const rewritten = { ...event, path: normalisePath(event.path) };
   const method = String(event.httpMethod || '').toUpperCase();
 
   // CORS preflight must never depend on the database: answer it straight away.
@@ -75,3 +87,5 @@ exports.handler = async (event, context) => {
 
   return proxy(rewritten, context);
 };
+
+exports.normalisePath = normalisePath;

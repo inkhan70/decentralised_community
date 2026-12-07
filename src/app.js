@@ -7,6 +7,7 @@ const morgan = require('morgan');
 
 const config = require('./config/env');
 const storage = require('./storage');
+const { originAllowed } = require('./utils/cors');
 const authRoutes = require('./routes/auth');
 const apiRoutes = require('./routes/api');
 const googleAuthRoutes = require('./routes/googleAuth');
@@ -20,7 +21,7 @@ function buildCorsOptions() {
   return {
     origin: (origin, callback) => {
       // Allow non-browser requests (no Origin header, e.g. curl/health checks)
-      if (!origin || origins.includes(origin)) return callback(null, true);
+      if (!origin || originAllowed(origins, origin)) return callback(null, true);
       return callback(new Error('Not allowed by CORS'));
     }
   };
@@ -36,7 +37,7 @@ function corsHeadersFor(origin) {
   const headers = { 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS' };
   if (origins.length === 1 && origins[0] === '*') {
     headers['Access-Control-Allow-Origin'] = '*';
-  } else if (origin && origins.includes(origin)) {
+  } else if (origin && originAllowed(origins, origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers.Vary = 'Origin';
   }
