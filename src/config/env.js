@@ -103,7 +103,10 @@ if (!jwtSecret) {
 // The localhost fallback is only for a developer machine. In production or on a
 // serverless host it used to hide a missing MONGO_URI behind a slow
 // "server selection timed out" error that was reported as an Atlas allowlist problem.
-const MONGO_URI = RAW_MONGO_URI || (isProduction || isServerless ? '' : 'mongodb://127.0.0.1:27017/community_hub');
+// Atlas driver strings often omit the database path. Use the app's documented
+// database for those strings and preserve explicit database names and options.
+const MONGO_URI = RAW_MONGO_URI.replace(/^(mongodb\+srv:\/\/[^/?#]+\.mongodb\.net)\/?(?=\?|$)/i, '$1/community_hub')
+  || (isProduction || isServerless ? '' : 'mongodb://127.0.0.1:27017/community_hub');
 
 const config = {
   NODE_ENV,

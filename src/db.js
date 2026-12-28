@@ -8,7 +8,7 @@ mongoose.connection.on('connected', () => {
 
 mongoose.connection.on('error', (err) => {
   // eslint-disable-next-line no-console
-  console.error('[db] MongoDB connection error:', err.message);
+  console.error('[db] MongoDB connection error:', classifyConnectionError(err).reason);
 });
 
 mongoose.connection.on('disconnected', () => {
@@ -16,12 +16,23 @@ mongoose.connection.on('disconnected', () => {
   console.warn('[db] MongoDB disconnected.');
 });
 
+class MongoConnectionError extends Error {
+  constructor({ reason, hint }) {
+    super(hint);
+    this.name = 'MongoConnectionError';
+    this.reason = reason;
+  }
+}
+
 /**
  * Maps a raw driver error to a short, non-sensitive reason code plus a
  * human-readable hint. The code is safe to return to the browser (it never
  * contains the URI or credentials) and tells you which setting to fix.
  */
 function classifyConnectionError(err) {
+  if (err instanceof MongoConnectionError) {
+    return { reason: err.reason, hint: err.message };
+  }
   const msg = String((err && err.message) || '');
   const name = String((err && err.name) || '');
   if (err && err.code === 'MONGO_URI_PLACEHOLDER') {
@@ -40,9 +51,9 @@ function classifyConnectionError(err) {
     return { reason: 'dns', hint: 'The Atlas hostname in MONGO_URI could not be resolved. Re-copy the connection string from Atlas.' };
   }
   if (/Server selection timed out|ReplicaSetNoPrimary|ECONNREFUSED|ETIMEDOUT|whitelist|not authorized on|Could not connect to any servers/i.test(msg) || name === 'MongooseServerSelectionError') {
-    return { reason: 'network_or_allowlist', hint: 'Atlas could not be reached. In Atlas > Network Access add 0.0.0.0/0 (Netlify has no fixed IPs) and make sure the cluster is not paused.' };
+    return { reason: 'network_or_allowlist', hint: 'Atlas could not be reached. Check that the cluster is running and that Atlas Network Access permits connections from the deployment.' };
   }
-  return { reason: 'unknown', hint: 'See the Netlify function logs for the full error.' };
+  return { reason: 'unknown', hint: 'Check the Atlas cluster status and connection settings.' };
 }
 
 function assertUsableUri(uri) {
@@ -60,15 +71,18 @@ function assertUsableUri(uri) {
 
 async function connectDB() {
   assertUsableUri(config.MONGO_URI);
-  await mongoose.connect(config.MONGO_URI, {
-    serverSelectionTimeoutMS: 8000,
-    connectTimeoutMS: 8000,
-    // Serverless functions are short-lived: keep the pool small so many cold
-    // starts do not exhaust the Atlas free-tier connection limit.
-    maxPoolSize: 5,
-    // Prefer IPv4: some serverless networks fail to reach Atlas over IPv6.
-    family: 4
-  });
+  try {
+    await mongoose.connect(config.MONGO_URI, {
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+      // Keep concurrent serverless instances within the Atlas connection limit.
+      maxPoolSize: 5,
+      // Prefer IPv4 on serverless networks.
+      family: 4
+    });
+  } catch (err) {
+    throw new MongoConnectionError(classifyConnectionError(err));
+  }
   return mongoose.connection;
 }
 

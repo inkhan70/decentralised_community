@@ -12,7 +12,7 @@ jest.mock('../src/storage', () => ({
 }));
 
 const { handler } = require('../netlify/functions/api');
-const { classifyConnectionError } = require('../src/db');
+const { classifyConnectionError, connectDB, mongoose } = require('../src/db');
 
 const event = (extra) => ({
   httpMethod: 'POST',
@@ -46,5 +46,37 @@ describe('classifyConnectionError', () => {
     expect(classifyConnectionError(new Error('Server selection timed out after 8000 ms')).reason).toBe('network_or_allowlist');
     expect(classifyConnectionError(new Error('querySrv ENOTFOUND _mongodb._tcp.x')).reason).toBe('dns');
     expect(classifyConnectionError(Object.assign(new Error('x'), { code: 'MONGO_URI_PLACEHOLDER' })).reason).toBe('uri_placeholder');
+  });
+
+  test('keeps the failure reason without exposing the raw driver message', async () => {
+    const rawError = new Error('Invalid connection string with private details');
+    rawError.name = 'MongoParseError';
+    const connect = jest.spyOn(mongoose, 'connect').mockRejectedValue(rawError);
+    try {
+      const failure = await connectDB().catch((err) => err);
+      expect(classifyConnectionError(failure).reason).toBe('invalid_uri');
+      expect(failure.message).not.toContain('private details');
+      expect(failure.cause).toBeUndefined();
+    } finally {
+      connect.mockRestore();
+    }
+  });
+});
+
+describe('Atlas database selection', () => {
+  test.each([
+    ['mongodb+srv://cluster0.mongodb.net', 'mongodb+srv://cluster0.mongodb.net/community_hub'],
+    ['mongodb+srv://cluster0.mongodb.net/?authSource=admin', 'mongodb+srv://cluster0.mongodb.net/community_hub?authSource=admin'],
+    ['mongodb+srv://cluster0.mongodb.net/existing?authSource=admin', 'mongodb+srv://cluster0.mongodb.net/existing?authSource=admin']
+  ])('uses the application default only when the URI omits a database', (uri, expected) => {
+    const previousUri = process.env.MONGO_URI;
+    try {
+      process.env.MONGO_URI = uri;
+      jest.isolateModules(() => {
+        expect(require('../src/config/env').MONGO_URI).toBe(expected);
+      });
+    } finally {
+      process.env.MONGO_URI = previousUri;
+    }
   });
 });

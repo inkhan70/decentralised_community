@@ -77,7 +77,7 @@ exports.handler = async (event, context) => {
     await ensureDatabase();
   } catch (err) {
     const { reason, hint } = describeFailure(err);
-    console.error('[netlify-api] Database unavailable:', reason, '-', err && err.message);
+    console.error('[netlify-api] Database unavailable:', reason);
     return jsonResponse(event, 503, {
       error: 'Database is temporarily unavailable. Check MongoDB Atlas URI, database user permissions, and Network Access allowlist.',
       reason,
