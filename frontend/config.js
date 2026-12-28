@@ -1,6 +1,10 @@
 /* Public Firebase web config. Firebase web API keys identify the project and are not secrets. */
+const netlifyApiHost = 'decentralised-community1.netlify.app';
+const isNetlifySite = window.location.hostname === netlifyApiHost
+  || window.location.hostname.endsWith(`--${netlifyApiHost}`);
+
 window.COMMUNITY_CONFIG = {
-  API_BASE_URL: 'https://decentralised-community.netlify.app',
+  API_BASE_URL: isNetlifySite ? window.location.origin : `https://${netlifyApiHost}`,
   REALTIME_URL: 'https://decentralised-community-hub.onrender.com',
   FIREBASE: {
     apiKey: "AIzaSyA7F5fLCPZgA_YLPlpG3rFzU0O0HVbeSAs",
