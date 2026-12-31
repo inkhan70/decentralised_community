@@ -16,4 +16,4 @@ services:
       - key: MONGO_URI
         sync: false
       - key: ALLOWED_ORIGINS
-        value: https://decentralised-community.vercel.app,https://decentralised-community.netlify.app
+        value: https://decentralised-community.vercel.app,https://decentralised-community1.netlify.app

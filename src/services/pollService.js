@@ -46,7 +46,10 @@ async function createPoll(user, data) {
   // Type-check BEFORE calling string methods: a non-string here used to throw
   // inside an async socket handler and crash the whole process.
   if (targetTrade !== undefined && targetTrade !== null && targetTrade !== '') {
-    if (typeof targetTrade !== 'string' || (targetTrade.toLowerCase() !== 'all' && !isValidTrade(targetTrade))) {
+    // Google-onboarded members belong to a category slug (e.g. "healthcare"),
+    // not one of the legacy guild names, so their own guild is always valid.
+    const targetLower = typeof targetTrade === 'string' ? targetTrade.toLowerCase() : null;
+    if (targetLower === null || (targetLower !== 'all' && targetLower !== user.trade && !isValidTrade(targetTrade))) {
       throw new ServiceError(`Invalid target guild. Choose from: all, ${VALID_TRADES.join(', ')}`);
     }
   }

@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const verifyToken = require('../middleware/auth');
 const storage = require('../storage');
 const { ServiceError } = require('../services/errors');
@@ -9,6 +10,16 @@ const config = require('../config/env');
 const { CommunityIdentity } = require('../models/identity');
 
 const router = express.Router();
+
+// Serverless functions cannot hold a WebSocket, so the deployed client performs
+// every mutation over HTTP. Keep a generous per-instance ceiling on writes.
+const writeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please slow down and try again.' }
+});
 
 /** Wraps an async route: ServiceError -> its status/message, anything else -> generic 500. */
 const route = (name, fn) => async (req, res) => {
@@ -120,6 +131,98 @@ router.get(
   route('chat', async (req, res) => {
     const user = await currentUser(req);
     res.json(await chatService.history(user, req.params.channel));
+  })
+);
+
+/**
+ * Everything a freshly opened dashboard needs in one round trip. Mirrors the
+ * payload the Socket.IO `sync` event used to return, so the client can run on
+ * the serverless Netlify API alone.
+ */
+router.get(
+  '/sync',
+  verifyToken,
+  route('sync', async (req, res) => {
+    const user = await currentUser(req);
+    const [stats, ledger, polls, guildChat, communityChat] = await Promise.all([
+      ledgerService.getStats(),
+      ledgerService.listHistory(user, { limit: 50 }),
+      pollService.listPolls(user),
+      chatService.history(user, 'guild'),
+      chatService.history(user, 'community')
+    ]);
+    res.json({ stats, ledger, polls, chat: { guild: guildChat, community: communityChat } });
+  })
+);
+
+router.post(
+  '/contributions',
+  verifyToken,
+  writeLimiter,
+  route('contributions/submit', async (req, res) => {
+    const user = await currentUser(req);
+    const { amount, description } = req.body || {};
+    const result = await ledgerService.submitContribution(user, { amount, description });
+    res.status(201).json(result);
+  })
+);
+
+router.post(
+  '/contributions/:entryId/endorse',
+  verifyToken,
+  writeLimiter,
+  route('contributions/endorse', async (req, res) => {
+    const user = await currentUser(req);
+    if (typeof req.params.entryId !== 'string' || !req.params.entryId) {
+      throw new ServiceError('Invalid contribution reference.');
+    }
+    res.json(await ledgerService.endorse(user, req.params.entryId));
+  })
+);
+
+router.post(
+  '/polls',
+  verifyToken,
+  writeLimiter,
+  route('polls/create', async (req, res) => {
+    const user = await currentUser(req);
+    const poll = await pollService.createPoll(user, req.body || {});
+    res.status(201).json({ poll });
+  })
+);
+
+router.post(
+  '/polls/:pollId/vote',
+  verifyToken,
+  writeLimiter,
+  route('polls/vote', async (req, res) => {
+    const user = await currentUser(req);
+    const { optionIndex } = req.body || {};
+    const poll = await pollService.castVote(user, { pollId: req.params.pollId, optionIndex });
+    res.json({ poll });
+  })
+);
+
+router.post(
+  '/polls/:pollId/close',
+  verifyToken,
+  writeLimiter,
+  route('polls/close', async (req, res) => {
+    const user = await currentUser(req);
+    const poll = await pollService.closePoll(user, req.params.pollId);
+    res.json({ poll });
+  })
+);
+
+router.post(
+  '/chat/:channel/messages',
+  verifyToken,
+  writeLimiter,
+  route('chat/send', async (req, res) => {
+    const user = await currentUser(req);
+    const { text } = req.body || {};
+    const { view } = await chatService.sendMessage(user, { channel: req.params.channel, text });
+    res.status(201).json({ message: view });
   })
 );
 
