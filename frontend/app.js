@@ -1,5 +1,7 @@
 /* Community Hub client. Every piece of user-supplied text is inserted with
- * textContent (via the h() helper below), never innerHTML, so it cannot inject markup. */
+ * textContent (via the h() helper below), never innerHTML, so it cannot inject markup.
+ * All reads and writes go to the Netlify REST API, and live views refresh by
+ * polling /api/sync, so the app never depends on a separate WebSocket service. */
 (() => {
   'use strict';
 
@@ -28,7 +30,6 @@
   const state = {
     token: sessionStorage.getItem('hub_token'),
     me: null,
-    socket: null,
     stats: { nationBalance: 0, byTrade: [], leaderboard: [], pendingCount: 0, verificationThreshold: 2 },
     entries: [],
     polls: new Map(),
@@ -149,6 +150,10 @@
 
   function renderPresence() {
     const { online, byTrade } = state.presence;
+    if (!online) {
+      $('presence').textContent = 'Updates every 8s';
+      return;
+    }
     const mine = state.me ? byTrade[state.me.trade] || 0 : 0;
     $('presence').textContent = `${online} online, ${mine} in your guild`;
   }
@@ -208,7 +213,7 @@
                 ? h('span', null, 'Waiting for others to endorse')
                 : endorsed
                 ? h('span', null, 'You endorsed this')
-                : h('button', { onclick: () => emit('endorse_contribution', { entryId: e.id }) }, 'Endorse')
+                : h('button', { onclick: () => act('endorse_contribution', { entryId: e.id }) }, 'Endorse')
             ]
           : [h('span', { class: 'state-verified' }, 'Verified'), h('span', null, ago(e.verifiedAt || e.timestamp))];
         return h(
@@ -252,7 +257,7 @@
               { class: 'opt-line' },
               h('span', { class: `opt-label ${p.myVote === i ? 'mine' : ''}` }, o.option, winner ? ' (leading)' : ''),
               h('span', { class: 'small muted' }, `${o.votes} vote${o.votes === 1 ? '' : 's'} (${Math.round(pct)}%)`),
-              canVote ? h('button', { onclick: () => emit('cast_vote', { pollId: p.pollId, optionIndex: i }) }, 'Vote') : null
+              canVote ? h('button', { onclick: () => act('cast_vote', { pollId: p.pollId, optionIndex: i }) }, 'Vote') : null
             ),
             h('div', { class: 'opt-bar' }, bar)
           );
@@ -272,7 +277,7 @@
           ),
           ...options,
           !eligible && open ? h('p', { class: 'small muted' }, 'Only members of this guild can vote.') : null,
-          open && isOwner ? h('div', null, h('button', { onclick: () => emit('close_poll', { pollId: p.pollId }) }, 'Close voting now')) : null
+          open && isOwner ? h('div', null, h('button', { onclick: () => act('close_poll', { pollId: p.pollId }) }, 'Close voting now')) : null
         );
       })
     );
@@ -301,13 +306,45 @@
     renderChat();
   }
 
-  // ---------------------------------------------------------------- sockets
-  /** Sends an event; failures arrive via the server's `error_message` event as toasts. */
-  function emit(event, payload, onOk) {
-    if (!state.socket || !state.socket.connected) return toast('You are offline. Reconnecting…', 'error');
-    state.socket.emit(event, payload, (res) => {
-      if (res && res.ok && onOk) onOk(res);
-    });
+  // ------------------------------------------------------------ REST actions
+  // Each user action maps to a Netlify API endpoint. After a successful write
+  // the shared state is reloaded so every panel reflects the change.
+  const ACTIONS = {
+    submit_contribution: (p) =>
+      api('/api/contributions', { method: 'POST', body: JSON.stringify({ amount: p.amount, description: p.description }) }),
+    endorse_contribution: (p) =>
+      api(`/api/contributions/${encodeURIComponent(p.entryId)}/endorse`, { method: 'POST' }),
+    create_poll: (p) => api('/api/polls', { method: 'POST', body: JSON.stringify(p) }),
+    cast_vote: (p) =>
+      api(`/api/polls/${encodeURIComponent(p.pollId)}/vote`, { method: 'POST', body: JSON.stringify({ optionIndex: p.optionIndex }) }),
+    close_poll: (p) =>
+      api(`/api/polls/${encodeURIComponent(p.pollId)}/close`, { method: 'POST' }),
+    send_message: (p) =>
+      api(`/api/chat/${encodeURIComponent(p.channel)}/messages`, { method: 'POST', body: JSON.stringify({ text: p.text }) })
+  };
+
+  async function act(event, payload, onOk) {
+    const send = ACTIONS[event];
+    if (!send) return;
+    try {
+      await send(payload);
+      if (onOk) onOk();
+      await loadState();
+      if (event === 'submit_contribution' || event === 'endorse_contribution') refreshMe();
+    } catch (err) {
+      if (err.status === 401) return logout('Your session has expired. Please sign in again.');
+      toast(err.message, 'error');
+    }
+  }
+
+  async function loadState() {
+    const data = await api('/api/sync');
+    state.stats = data.stats;
+    state.entries = data.ledger;
+    state.polls = new Map((data.polls || []).map((p) => [p.pollId, p]));
+    state.chat = data.chat;
+    if (data.presence) state.presence = data.presence;
+    renderAll();
   }
 
   async function refreshMe() {
@@ -321,77 +358,36 @@
     }
   }
 
-  function upsertEntry(entry) {
-    const i = state.entries.findIndex((e) => e.id === entry.id);
-    if (i >= 0) state.entries[i] = entry;
-    else state.entries.unshift(entry);
-    state.entries.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
-    state.entries = state.entries.slice(0, 100);
+  // ------------------------------------------------------------ live updates
+  const SYNC_INTERVAL_MS = 8000;
+  let syncTimer = null;
+  let syncing = false;
+
+  async function syncNow() {
+    if (!state.token || syncing) return;
+    syncing = true;
+    try {
+      await loadState();
+      setConn('online', 'Live');
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        logout('Your session has expired. Please sign in again.');
+        return;
+      }
+      setConn('offline', 'Offline, retrying');
+    } finally {
+      syncing = false;
+    }
   }
 
-  function connect() {
-    if (state.socket) state.socket.disconnect();
-    
-    // FIXED: Use the new BACKEND_URL for Socket.IO as well
-    const socketUrl = window.BACKEND_URL || (window.COMMUNITY_CONFIG && window.COMMUNITY_CONFIG.REALTIME_URL) || undefined;
-    
-    const socket = io(socketUrl, { auth: { token: state.token }, transports: ['websocket'] });
-    state.socket = socket;
+  function startSync() {
+    stopSync();
+    syncNow();
+    syncTimer = setInterval(() => { if (!document.hidden) syncNow(); }, SYNC_INTERVAL_MS);
+  }
 
-    socket.on('connect', () => {
-      setConn('online', 'Live');
-      // Pull everything once per (re)connection, so a dropped connection never leaves stale data.
-      socket.emit('sync', null, (res) => {
-        if (!res || !res.ok) return;
-        state.stats = res.stats;
-        state.entries = res.ledger;
-        state.polls = new Map(res.polls.map((p) => [p.pollId, p]));
-        state.chat = res.chat;
-        state.presence = res.presence;
-        renderAll();
-      });
-    });
-    socket.on('disconnect', () => setConn('offline', 'Offline, retrying'));
-    socket.on('connect_error', (err) => {
-      if (/authentication/i.test(err.message)) {
-        socket.disconnect();
-        logout('Your session is no longer valid. Please sign in again.');
-      } else {
-        setConn('offline', 'Offline, retrying');
-      }
-    });
-
-    socket.on('error_message', (msg) => toast(msg, 'error'));
-    socket.on('presence_updated', (p) => { state.presence = p; renderPresence(); });
-
-    socket.on('contribution_updated', ({ entry }) => { upsertEntry(entry); renderLedger(); });
-    socket.on('nation_balance_updated', (d) => {
-      state.stats = { ...state.stats, nationBalance: d.totalNationBalance, byTrade: d.byTrade, leaderboard: d.leaderboard, pendingCount: d.pendingCount };
-      renderStats();
-      refreshMe();
-    });
-
-    socket.on('new_poll_available', (poll) => { state.polls.set(poll.pollId, poll); renderPolls(); });
-    socket.on('poll_results_updated', ({ pollId, options, totalVotes }) => {
-      const p = state.polls.get(pollId);
-      if (p) { p.options = options; p.totalVotes = totalVotes; renderPolls(); }
-    });
-    socket.on('vote_recorded', ({ pollId, optionIndex }) => {
-      const p = state.polls.get(pollId);
-      if (p) { p.myVote = optionIndex; renderPolls(); }
-    });
-    socket.on('poll_closed', (poll) => {
-      const old = state.polls.get(poll.pollId);
-      state.polls.set(poll.pollId, { ...poll, myVote: old ? old.myVote : null });
-      renderPolls();
-    });
-
-    socket.on('chat_message', (m) => {
-      const list = state.chat[m.channel];
-      list.push(m);
-      if (list.length > 200) list.shift();
-      if (m.channel === state.channel) renderChat();
-    });
+  function stopSync() {
+    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
   }
 
   // ------------------------------------------------------------------- auth
@@ -400,7 +396,8 @@
     sessionStorage.setItem('hub_token', token);
     state.me = { ...user, personal_balance: 0 };
     sessionStorage.setItem('hub_user', JSON.stringify(state.me));
-    if (!user.onboardingComplete) {
+    // Only Google accounts carry the onboarding flag; local accounts skip straight in.
+    if (user.onboardingComplete === false) {
       $('google-signin').hidden = true;
       $('category-onboarding').hidden = false;
       $('onboarding-category').replaceChildren(
@@ -417,7 +414,7 @@
     $('google-signin').hidden = false;
     showApp();
     renderMe();
-    connect();
+    startSync();
     refreshMe();
   }
 
@@ -467,8 +464,7 @@
   }
 
   function logout(message) {
-    if (state.socket) state.socket.disconnect();
-    state.socket = null;
+    stopSync();
     state.token = null;
     state.me = null;
     $('admin-console').hidden = true;
@@ -533,7 +529,7 @@
     $('contrib-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const { amount, description } = formData(e.target);
-      emit('submit_contribution', { amount: parseFloat(amount), description }, () => e.target.reset());
+      act('submit_contribution', { amount: parseFloat(amount), description }, () => e.target.reset());
     });
 
     $('poll-form').addEventListener('submit', (e) => {
@@ -542,7 +538,7 @@
       const options = f.options.split('\n').map((s) => s.trim()).filter(Boolean);
       const payload = { title: f.title, options, targetTrade: f.targetTrade };
       if (f.durationHours) payload.durationHours = parseFloat(f.durationHours);
-      emit('create_poll', payload, () => {
+      act('create_poll', payload, () => {
         e.target.reset();
         e.target.closest('details').open = false;
       });
@@ -551,7 +547,7 @@
     $('chat-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const { text } = formData(e.target);
-      emit('send_message', { channel: state.channel, text }, () => e.target.reset());
+      act('send_message', { channel: state.channel, text }, () => e.target.reset());
     });
 
     document.querySelectorAll('[data-filter]').forEach((btn) =>
@@ -569,6 +565,8 @@
       })
     );
 
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+
     // Countdowns and "x min ago" labels stay fresh without any server traffic.
     setInterval(() => { if (state.me) { renderPolls(); renderLedger(); } }, 30000);
 
@@ -579,7 +577,7 @@
       api('/api/dashboard/me').then(async ({ member }) => {
         if (!savedUser) return logout();
         state.me = { ...savedUser, ...member };
-        if (state.me.onboardingComplete) await enterDashboard();
+        if (state.me.onboardingComplete !== false) await enterDashboard();
         else {
           const data = await api('/api/community/categories');
           $('google-signin').hidden = true; $('category-onboarding').hidden = false;
